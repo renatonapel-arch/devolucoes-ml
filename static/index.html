@@ -781,6 +781,7 @@ async function doSearch(){
   const old=h.textContent; h.textContent="Buscando no Mercado Livre…";
   try{
     const r=await fetch(`/api/buscar?code=${encodeURIComponent(code)}&ml_fallback=1`);
+    if(!r.ok){ alert("⚠️ Mercado Livre indisponível agora. Avise o gestor."); h.textContent=old; return; }
     const j=await r.json();
     if(j.found && j.item){ openItem(j.item, j.by==="ml"?"order_id":j.by); return; }
     h.textContent="Não encontrado";
@@ -802,6 +803,7 @@ async function mlSearch(){
   const h = nf.querySelector("h4"); const old=h.textContent; h.textContent="Buscando no Mercado Livre…";
   try{
     const r = await fetch(`/api/buscar?code=${encodeURIComponent(code)}&ml_fallback=1`);
+    if(!r.ok){ alert("⚠️ Mercado Livre indisponível agora. Avise o gestor."); h.textContent=old; return; }
     const j = await r.json();
     if(j.found && j.item){ openItem(j.item, j.by==="ml"?"order_id":j.by); }
     else { alert("🔎 "+(j.hint||"Não encontrado no Mercado Livre por esse código.")); resetScan(); }
