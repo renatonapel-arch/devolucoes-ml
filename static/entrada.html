@@ -151,6 +151,7 @@ async function registrar(code){
   fb("warn","Registrando…", "código "+code);
   try{
     const r=await fetch("/api/entrada",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,nome})});
+    if(!r.ok){ fb("err","Mercado Livre indisponível","Avise o gestor. Não é a sua internet."); return; }
     const j=await r.json();
     if(!j.ok){
       fb("err", j.nao_identificado?"Não achei essa devolução":"Não deu", j.erro||"tente de novo");

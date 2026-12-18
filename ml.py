@@ -6,7 +6,7 @@ Motor de leitura das devoluções ML voltando pro galpão (Fase 1 — SÓ LEITUR
 - Busca por qualquer ID da etiqueta (venda, pack, claim, envio, rastreio, anúncio).
 NUNCA escreve no ML. Só GET.
 """
-import os, re, json, time, threading
+import os, re, json, time, threading, hashlib
 from datetime import datetime, date, timezone, timedelta
 import requests
 import canais   # Shopee/loja (#1301) — isolado; desligado sem env DEVOL_CANAIS
@@ -33,8 +33,8 @@ _tok = {"access": None, "refresh": None, "seller": None, "app_id": None, "secret
 
 
 # ---------------- .env / token ----------------
-# Ordem de fonte: (1) env vars do processo (Coolify) — sobrescreve qualquer outra coisa.
-# (2) ~/.claude/.env (DEV no PC do Renato). (3) cache no SQLite (token rotacionado em prod).
+# Ordem de fonte: (1) env vars do processo (Coolify), (2) cache no SQLite, (3) ~/.claude/.env (DEV).
+# Exceção (#0396): access/refresh token = SQLite primeiro; o env só semeia (ver _semear_do_env).
 def _read_env_file():
     env = {}
     try:
@@ -65,9 +65,32 @@ def _kv_set(k, v):
         pass
 
 
+_TOKENS = ("LUCRATIVIDADE_ML_ACCESS_TOKEN", "LUCRATIVIDADE_ML_REFRESH_TOKEN")
+
+
+def _semear_do_env():
+    """#0396: o refresh do ML é rotativo, então o do Coolify só serve de SEMENTE.
+    Depois da 1ª renovação vale o salvo no kv. Trocar o valor no Coolify (troca manual)
+    é reconhecido pela marca e volta a valer."""
+    rt = os.environ.get("LUCRATIVIDADE_ML_REFRESH_TOKEN")
+    if not rt or "_db" not in globals():
+        return
+    marca = hashlib.sha256(rt.encode()).hexdigest()
+    anterior = _kv_get("LUCRATIVIDADE_ML_ENV_SEMENTE")
+    if anterior == marca:
+        return
+    if anterior or not _kv_get("LUCRATIVIDADE_ML_REFRESH_TOKEN"):
+        _kv_set("LUCRATIVIDADE_ML_REFRESH_TOKEN", rt)
+        _kv_set("LUCRATIVIDADE_ML_ACCESS_TOKEN", os.environ.get("LUCRATIVIDADE_ML_ACCESS_TOKEN") or "")
+    _kv_set("LUCRATIVIDADE_ML_ENV_SEMENTE", marca)   # sem marca e com kv: o kv já é o mais novo
+
+
 def _load_tokens():
     fenv = _read_env_file()
+    _semear_do_env()
     def pick(name):
+        if name in _TOKENS:
+            return _kv_get(name) or os.environ.get(name) or fenv.get(name)
         return os.environ.get(name) or _kv_get(name) or fenv.get(name)
     _tok["access"] = pick("LUCRATIVIDADE_ML_ACCESS_TOKEN")
     _tok["refresh"] = pick("LUCRATIVIDADE_ML_REFRESH_TOKEN")
