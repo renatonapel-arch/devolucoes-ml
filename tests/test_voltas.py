@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import sys, os, json, unittest
+from datetime import timedelta
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_chegadas import c, ml, T, QUARTA, ML
@@ -12,9 +13,8 @@ def etq(prot, status="posted", entregue=None, para="Napel Nacional", cep="87070-
             "products": [{"name": "Kit 12 filamentos"}]}
 
 
-def shp(n, status, postado="2026-12-18T14:14:25-03:00"):
-    return {"n": n, "status": status, "criado": "2026-12-17T19:51:40-03:00", "ultimo": "2026-12-28T04:17:59-03:00", "nome": "Francisco",
-            "itens": [{"nome": "Molas Civic"}], "et": [{"rotulo": "Etiqueta gerada", "quando": "x"}, {"rotulo": "Postado", "quando": postado}]}
+def shp(n, chegou=None, lida=True, desde="2026-12-18T14:14:25-03:00", id=None):
+    return {"id": id or n, "n": n, "chegou": chegou, "lida": lida, "desde": desde, "passo": "Pedido será devolvido ao vendedor", "nome": "Francisco", "produto": "Molas Civic"}
 
 
 JANA, CIVIC = "SHP-261202RXG1XGAC", "2612187644S04F"
@@ -27,10 +27,11 @@ class Voltas(unittest.TestCase):
         ml._db.commit(); ml._tok.update(access="x", seller="1")
         ml._kv_set("cheg_feriados", json.dumps({"em": ml._now().strftime("%Y-%m-%d"), "dias": []}))
         self.me, self.sh, self.ml, self.zap = [], [], ML(), []
+        self.lido = ml._now().replace(hour=17).isoformat()      # leitura de hoje, em qualquer hora que o teste rode
         acha = lambda code, **k: {"found": code != "20009999999999999", "item": {"order_id": code, "produto": "Peça " + code, "canal": "shopee",
                                   "comprador": "X", "valor": 1.0, "qtd": "1"}}
         for p in (mock.patch.object(c, "_ler", self.ml.ler), mock.patch.object(v, "_me", lambda p: {"data": self.me, "last_page": 1}),
-                  mock.patch.object(v, "_pedidos_shopee", lambda: self.sh), mock.patch.object(canais, "buscar", acha),
+                  mock.patch.object(v, "_voltas_shopee", lambda: {"lido_em": self.lido, "voltas": self.sh}), mock.patch.object(canais, "buscar", acha),
                   mock.patch.object(ml, "buscar", acha), mock.patch.object(ml, "build_item", lambda o: acha(o)["item"]),
                   mock.patch.object(ml, "_whatsapp", lambda m, **k: self.zap.append(m) or True),
                   mock.patch.dict(os.environ, MELHOR_ENVIO_TOKEN="t", DEVOL_VOLTAS_SHOPEE="1")):
@@ -68,14 +69,43 @@ class Voltas(unittest.TestCase):
                    etq("P4", cep_de="87070000"), etq("P5", "delivered", "2026-09-11 15:16:29")]
         c.varrer(); self.assertEqual((self.cima(), self.vindo()), ([], ["ME-P3"]))
 
-    def test_shopee_fica_ate_registrar(self):
-        self.sh = [shp(CIVIC, "CANCELLED"), shp("2612187644S04G", "CANCELLED", None), shp("2612187644S04H", "COMPLETED")]
-        c.varrer(); self.assertEqual(self.vindo(), ["SHP-" + CIVIC]); self.assertEqual(self.cima(), [])
-        self.sh = [shp(CIVIC, "COMPLETED")]; c.varrer(); self.assertEqual(self.vindo(), ["SHP-" + CIVIC])
-        self.reg("SHP-" + CIVIC); self.assertEqual(self.vindo(), [])
+    def test_shopee_do_caminho_ate_registrar(self):
+        self.sh = [shp(CIVIC)]; c.varrer(); self.assertEqual((self.cima(), self.vindo()), ([], ["SHP-" + CIVIC]))
+        self.assertEqual(self.sit()["caminho"][0]["passo"], "Pedido será devolvido ao vendedor")
+        self.sh = [shp(CIVIC, "2026-12-28T14:19:56-03:00")]; c.varrer()
+        self.assertEqual((self.cima(), self.vindo()), (["SHP-" + CIVIC], []))
+        c.cobrar(QUARTA); self.assertIn("SHP-" + CIVIC, self.zap[0])
+        self.reg("SHP-" + CIVIC); c.varrer(); self.assertEqual((self.cima(), self.vindo()), ([], []))
+
+    def test_shopee_marca_a_chegada_dias_depois_do_registro_e_nao_cobra(self):
+        self.reg("SHP-" + CIVIC, "23/12 11:05"); self.sh = [shp(CIVIC, "2026-12-28T14:19:56-03:00")]; c.varrer()     # caso real 2612052YA7F57J
+        self.assertEqual((self.cima(), self.vindo()), ([], []))
+
+    def test_shopee_que_saiu_da_lista_sai_da_tela_mas_a_que_chegou_fica(self):
+        self.sh = [shp(CIVIC, "2026-12-28T14:19:56-03:00"), shp("2612187644S04G")]; c.varrer()
+        self.sh = []; c.varrer(); self.assertEqual((self.cima(), self.vindo()), (["SHP-" + CIVIC], []))
+
+    def test_shopee_sem_rastreio_ou_robo_parado_avisa_e_mostra_o_que_leu(self):
+        for quebra in ({"lida": False}, {}):
+            ml._kv_set("cheg_lido_Shopee", "0")
+            self.sh = [shp(CIVIC, "2026-12-28T14:19:56-03:00"), shp("2612187644S04G", **quebra)]
+            self.lido = self.lido if quebra else (ml._now() - timedelta(days=2)).isoformat()
+            c.varrer(); self.assertEqual((self.cima(), self.vindo()), (["SHP-" + CIVIC], ["SHP-2612187644S04G"]))
+            self.assertEqual(ml._kv_get("cheg_lido_Shopee"), "0")
+
+    def test_segunda_devolucao_do_mesmo_pedido_nao_some(self):
+        um = shp(CIVIC, "2026-12-22T10:00:00-03:00", id="R1"); self.reg("SHP-" + CIVIC, "22/12 11:00")
+        self.sh = [um, shp(CIVIC, id="R2")]; c.varrer(); self.assertEqual((self.cima(), self.vindo()), ([], ["SHP-" + CIVIC]))
+        self.sh = [um, shp(CIVIC, "2026-12-29T10:00:00-03:00", id="R2")]; c.varrer(); self.assertEqual((self.cima(), self.vindo()), (["SHP-" + CIVIC], []))
+        self.reg("SHP-" + CIVIC, "29/12 15:00"); self.assertEqual(self.cima(), [])
+
+    def test_de_noite_vale_a_ultima_leitura_do_dia(self):
+        for agora, lido, vale in (("30/12/2026 08:30", "29/12/2026 17:20", True), ("30/12/2026 08:30", "29/12/2026 12:00", False), ("30/12/2026 23:00", "30/12/2026 17:20", True),
+                                  ("30/12/2026 11:00", "30/12/2026 09:30", True), ("30/12/2026 11:00", "30/12/2026 07:10", False)):
+            self.assertEqual(T(lido).timestamp() >= v._lido_minimo(T(agora)), vale, (agora, lido))
 
     def test_shopee_por_frete_nosso_aparece_uma_vez(self):
-        self.sh, self.me = [shp(JANA[4:], "TO_RETURN")], [etq("P1")]; c.varrer(); self.lig(JANA)
+        self.sh, self.me = [shp(JANA[4:])], [etq("P1")]; c.varrer(); self.lig(JANA)
         self.assertEqual(self.vindo(), [JANA])
         self.me = [etq("P1", "delivered", "2026-12-29 15:49:41")]; c.varrer(); self.assertEqual((self.cima(), self.vindo()), ([JANA], []))
 
