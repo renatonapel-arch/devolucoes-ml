@@ -1274,7 +1274,20 @@ async function carregarOutros(){
         <div class="who"><span>👤 ${d.comprador||"—"}</span></div></div>`; }).join("");
 }
 // ===== Chegou, falta registrar — a caixa só sai daqui quando alguém registra =====
-let CHEGADAS=[];
+let CHEGADAS=[], CAMINHO=[];
+const semVenda=d=>String(d.order_id).startsWith("ME-");
+function abrirChegada(i){ const d=CHEGADAS[i]; return semVenda(d)?informarVenda(d):renderFicha(d,"order_id"); }
+function abrirCaminho(i){ const d=CAMINHO[i]; return semVenda(d)?informarVenda(d):renderFicha({...d,comprador:d.quem,valor:0,qtd:"1",fase:"shipped"},"order_id"); }
+// frete nosso: a etiqueta não diz de qual venda é. Quem souber informa uma vez.
+async function informarVenda(d){
+  const v=prompt(`De qual venda é esta caixa?\n\n${d.produto}\nVeio de: ${d.quem||d.comprador}\n\nDigite o número da venda do Mercado Livre, o pedido da Shopee ou LOJA- e o número.`);
+  if(!v||!v.trim()) return;
+  let j; try{ j=await (await fetch("/api/chegadas/vinculo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({protocolo:d.protocolo,venda:v,nome:(getUser()||{}).nome||"?"})})).json(); }
+  catch(e){ j={ok:false,erro:"Não consegui salvar. Tente de novo."}; }
+  if(!j.ok){ alert(j.erro); return; }
+  await carregarChegadas();
+  const c=CHEGADAS.find(x=>x.order_id===j.order_id); if(c) renderFicha(c,"order_id");
+}
 async function carregarChegadas(){
   const el=document.getElementById("chegadas"); if(!el) return;
   let j; try{ const r=await fetch("/api/chegadas"); if(!r.ok) throw 0; j=await r.json(); }
@@ -1283,13 +1296,21 @@ async function carregarChegadas(){
   CHEGADAS=j.itens||[];
   const aviso=(!j.lido_em?`<div class="lockwarn">⏳ Ainda lendo as caixas que chegaram. A lista pode estar incompleta.</div>`:j.leitura_parada?`<div class="lockwarn">⚠️ Lista parada desde ${j.lido_em}. Pode ter caixa que não aparece aqui.</div>`:"")+
     ((j.nao_lidas||[]).length?`<div class="lockwarn">⚠️ Não consegui conferir no Mercado Livre: venda ${j.nao_lidas.join(", ")}</div>`:"");
-  if(!CHEGADAS.length){ el.innerHTML=aviso; return; }
-  el.innerHTML=aviso+`<div style="padding:10px 12px 2px;font-size:11.5px;font-weight:800;color:var(--danger-fg)">CHEGOU, FALTA REGISTRAR · ${CHEGADAS.length}</div>`+
-    CHEGADAS.map((d,i)=>`<div class="dcard st-red" onclick="renderFicha(CHEGADAS[${i}],'order_id')">
+  CAMINHO=j.caminho||[];
+  const parada=(j.fontes_paradas||[]).map(f=>`<div class="lockwarn">⚠️ Não consigo ler: ${f}. Pode ter caixa que não aparece aqui.</div>`).join("");
+  const caminho=CAMINHO.length?`<details style="margin:10px 12px 0"><summary style="font-size:11.5px;font-weight:800;color:var(--muted);cursor:pointer;padding:6px 0">🚚 VOLTANDO POR SHOPEE OU FRETE NOSSO · ${CAMINHO.length}</summary>`+
+    CAMINHO.map((d,i)=>`<div class="dcard" style="margin:8px 0" onclick="abrirCaminho(${i})">
+        <div class="top"><div class="prod">${d.produto}</div></div>
+        <div class="meta"><span class="tag">${d.canal==="Shopee"?"🟠 Shopee":"🏷️ Frete nosso"}</span>${semVenda(d)?`<span class="tag t-label">Falta o nº da venda</span>`:""}</div>
+        <div class="who"><span>👤 ${d.quem}</span><span>${d.passo}</span></div>
+        ${d.canal==="Shopee"?`<div style="font-size:11.5px;color:var(--muted);margin-top:4px">A Shopee não avisa quando chega. Chegou? Toque para registrar.</div>`:""}</div>`).join("")+`</details>`:"";
+  if(!CHEGADAS.length){ el.innerHTML=aviso+parada+caminho; return; }
+  el.innerHTML=aviso+parada+`<div style="padding:10px 12px 2px;font-size:11.5px;font-weight:800;color:var(--danger-fg)">CHEGOU, FALTA REGISTRAR · ${CHEGADAS.length}</div>`+
+    CHEGADAS.map((d,i)=>`<div class="dcard st-red" onclick="abrirChegada(${i})">
         <div class="stripe" style="background:${statusStripe("nao_iniciada")}"></div>
         <div class="top"><div class="prod">${d.produto}${d.qtd>1?` <span class="pill-mini">${d.qtd} un</span>`:""}</div><div class="val">${d.valor?money(d.valor):""}</div></div>
-        <div class="meta"><span class="tag t-refund">📍 Chegou ${d.chegou_txt}</span>${d.cobrar?`<span class="tag t-label">${d.horas_uteis} h de trabalho parada</span>`:""}</div>
-        <div class="who"><span>👤 ${d.comprador}</span></div></div>`).join("")+`<div style="padding:12px 12px 2px;font-size:11.5px;font-weight:800;color:var(--muted)">DEMAIS DEVOLUÇÕES</div>`;
+        <div class="meta"><span class="tag t-refund">📍 Chegou ${d.chegou_txt}</span>${d.canal?`<span class="tag">${CANAL_TAG[d.canal]||d.canal}</span>`:""}${semVenda(d)?`<span class="tag">🏷️ Frete nosso</span><span class="tag t-label">Falta o nº da venda</span>`:""}${d.cobrar?`<span class="tag t-label">${d.horas_uteis} h de trabalho parada</span>`:""}</div>
+        <div class="who"><span>👤 ${d.comprador}</span></div></div>`).join("")+caminho+`<div style="padding:12px 12px 2px;font-size:11.5px;font-weight:800;color:var(--muted)">DEMAIS DEVOLUÇÕES</div>`;
 }
 async function carregar(refresh){
   carregarChegadas(); carregarOutros();

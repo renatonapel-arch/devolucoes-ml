@@ -14,7 +14,7 @@ registrar, e cobra sozinho (30/12/2026, pedido do Renato).
 import os, json, time, threading
 from datetime import datetime, timedelta, timezone
 import requests
-import ml
+import ml, canais, voltas
 
 INI = os.environ.get("DEVOL_CHEGADAS_INICIO", "2026-12-01")      # chegada anterior não entra
 POLL_SEG = int(os.environ.get("DEVOL_CHEGADAS_POLL_SEG", "900"))
@@ -192,6 +192,12 @@ def varrer():
             f()
         except Exception as e:
             buscas.append(f"{type(e).__name__} {e}")
+    for nome, f in voltas.fontes().items():      # cada fonte com a sua hora: uma parada não esconde a outra
+        try:
+            f(_q, _x, _chegou)
+            ml._kv_set("cheg_lido_" + nome, str(time.time()))
+        except Exception as e:
+            ml.dbg(f"CHEGADAS {nome} não lida: {type(e).__name__} {e}")
     _completar()
     if falhas or buscas:
         ml.dbg(f"CHEGADAS não leu {len(buscas)} busca(s) e {len(falhas)} item(ns): {(buscas + falhas)[:3]}")
@@ -205,6 +211,11 @@ def _completar():
     """Produto, comprador e carrinho das que faltam registrar. Falhou = a caixa aparece mesmo assim."""
     for r in _faltam():
         try:
+            if r["order_id"].startswith(("SHP-", "LOJA-", "ME-")):      # Shopee, loja ou etiqueta sem venda
+                it = canais.buscar(r["order_id"]) if r["item"] is None else None
+                if it and it.get("found"):
+                    _x("UPDATE chegadas SET item=? WHERE order_id=?", (json.dumps(it["item"], ensure_ascii=False), r["order_id"]))
+                continue
             if r["irmaos"] is None:
                 p = _ler(f"/orders/{r['order_id']}", True).get("pack_id")
                 ped = _ler(f"/packs/{p}").get("orders") or [] if p else []
@@ -292,7 +303,7 @@ def _faltou_na_conta(agora):
     dia, em, li = (lambda t: datetime.fromtimestamp(t, ml._BR).date()), {}, {}
     for r in _q("SELECT chegada_ts,total FROM email_lotes WHERE chegada_ts>=?", (de,)):
         em[dia(r["chegada_ts"])] = em.get(dia(r["chegada_ts"]), 0) + (r["total"] or 0)
-    for r in _q("SELECT MIN(chegou_ts) chegou_ts FROM chegadas GROUP BY envio"):      # o e-mail conta pacotes
+    for r in _q("SELECT MIN(chegou_ts) chegou_ts FROM chegadas WHERE tipo<>'frete_nosso' GROUP BY envio"):      # o e-mail conta pacotes, só do ML
         li[dia(r["chegou_ts"])] = li.get(dia(r["chegou_ts"]), 0) + 1
     # hoje fica de fora: a leitura pode ainda não ter passado depois do e-mail
     return [{"dia": d.strftime("%d/%m/%Y"), "email": n, "lista": li.get(d, 0)}
@@ -316,7 +327,10 @@ def situacao(agora=None):
     lido = float(ml._kv_get("cheg_lido_ts") or 0)
     nao_lidas = [r["order_id"] for r in _q("SELECT DISTINCT order_id FROM chegadas_lidas WHERE falhou_ts<?",
                                            (agora.timestamp() - PARADA_H * 3600,))]
-    return {"ligado": True, "itens": itens, "conta_nao_bate": _faltou_na_conta(agora) if lido else [],
+    paradas = [n for n in voltas.fontes()
+               if agora.timestamp() - float(ml._kv_get("cheg_lido_" + n) or 0) > PARADA_H * 3600]
+    return {"ligado": True, "itens": itens, "fontes_paradas": paradas,
+            "caminho": voltas.a_caminho(_q, _registradas(), {i["order_id"] for i in itens}), "conta_nao_bate": _faltou_na_conta(agora) if lido else [],
             "lido_em": datetime.fromtimestamp(lido, ml._BR).strftime("%d/%m/%Y %H:%M") if lido else None,
             "nao_lidas": nao_lidas, "leitura_parada": agora.timestamp() - lido > PARADA_H * 3600}
 
@@ -328,7 +342,7 @@ def textos(s):
     cob = [i for i in s["itens"] if i["cobrar"]]
     if cob:
         n = len(cob)
-        lin = [f"{k}. {i['produto'][:60]}\n   venda {i['order_id']}, chegou {i['chegou_txt']}, "
+        lin = [f"{k}. {i['produto'][:60]}\n   {'sem o número da venda, veio de ' + i['comprador'] if i.get('protocolo') else 'venda ' + i['order_id']}, chegou {i['chegou_txt']}, "
                f"{i['horas_uteis']} horas de trabalho parada" for k, i in enumerate(cob, 1)]
         out["caixas"] = (f"📦 {n} caixa{'s chegaram' if n > 1 else ' chegou'} e ninguém registrou. Preciso de você para cobrar.\n\n"
                          + "\n".join(lin) + "\n\n" + LINK)
@@ -339,6 +353,9 @@ def textos(s):
     if s["nao_lidas"]:
         out["nao_lidas"] = ("📦 Vendas que não consegui conferir no Mercado Livre. Preciso de você: veja se a caixa chegou.\n\n"
                             + "\n".join("venda " + o for o in s["nao_lidas"][:15]))
+    if s["fontes_paradas"] and time.time() - _inicio > PARADA_H * 3600:
+        out["fontes"] = (f"📦 A lista de caixas parou de ler: {', '.join(s['fontes_paradas'])}. "
+                         "Preciso de você: até voltar, caixa nova daí não aparece.")
     if s["leitura_parada"] and time.time() - _inicio > PARADA_H * 3600:     # folga logo depois de ligar
         out["leitura"] = (f"📦 A lista de caixas parou de ler o Mercado Livre. Última leitura boa: "
                           f"{s['lido_em'] or 'nenhuma'}. Preciso de você: até voltar, caixa nova não aparece.")

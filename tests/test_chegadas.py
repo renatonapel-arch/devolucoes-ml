@@ -197,10 +197,10 @@ class Chegadas(unittest.TestCase):
 
     def test_gateway_nao_silencia_o_texto(self):
         s = {"itens": [{"cobrar": True, "produto": "x", "order_id": "1", "chegou_txt": "28/12/2026 10:00", "horas_uteis": 9}],
-             "nao_lidas": ["1"], "conta_nao_bate": [{"dia": "d", "email": 2, "lista": 1}], "leitura_parada": True, "lido_em": None}
+             "nao_lidas": ["1"], "conta_nao_bate": [{"dia": "d", "email": 2, "lista": 1}], "leitura_parada": True, "lido_em": None, "fontes_paradas": ["Shopee"]}
         with mock.patch.object(c, "_inicio", 0):
             tx = c.textos(s)
-        self.assertEqual(len(tx), 4)
+        self.assertEqual(len(tx), 5)
         for t in tx.values():
             self.assertIn("Preciso de você", t); self.assertIsNone(re.search(r"[Dd]evolu[çc][ãa]o", t))
 

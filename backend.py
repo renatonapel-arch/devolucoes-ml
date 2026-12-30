@@ -9,7 +9,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import ml
-import chegadas
+import chegadas, voltas
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title="Devoluções ML — Recebimento (Fase 1, leitura)")
@@ -208,6 +208,12 @@ def outros_canais():
 @app.get("/api/chegadas")
 def get_chegadas():
     return JSONResponse(chegadas.situacao())
+
+
+@app.post("/api/chegadas/vinculo")
+async def vinculo(req: Request):
+    b = await req.json()
+    return JSONResponse(voltas.vincular(chegadas._q, chegadas._x, b.get("protocolo"), b.get("venda"), b.get("nome", "?")))
 
 
 @app.get("/api/entradas")
