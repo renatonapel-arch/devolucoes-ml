@@ -9,6 +9,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import ml
+import chegadas
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title="Devoluções ML — Recebimento (Fase 1, leitura)")
@@ -44,6 +45,7 @@ def _aquecer_cache():
         ml.start_watch()
     except Exception:
         pass
+    chegadas.start()   # "chegou, falta registrar" — desligado sem env DEVOL_CHEGADAS
 
 
 @app.get("/api/health")
@@ -201,6 +203,11 @@ async def post_entrada(req: Request):
 @app.get("/api/outros-canais")
 def outros_canais():
     return JSONResponse(ml.outros_canais())
+
+
+@app.get("/api/chegadas")
+def get_chegadas():
+    return JSONResponse(chegadas.situacao())
 
 
 @app.get("/api/entradas")
