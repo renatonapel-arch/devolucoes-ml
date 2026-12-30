@@ -259,11 +259,15 @@ def _faltam():
     """Cada caixa (venda + envio) sem registro. Num carrinho os pedidos vêm no MESMO envio: basta
     registrar um. Pedido do carrinho que voltou em outra caixa não esconde esta."""
     reg, caixas = _registradas(), _q("SELECT * FROM chegadas ORDER BY chegou_ts")
-    envios = {}
+    envios, prim = {}, {}
     for r in caixas:
         envios.setdefault(r["order_id"], set()).add(r["envio"])
+        if r["tipo"] == "shopee":
+            prim.setdefault(r["order_id"], r["envio"])
     def registrada(r):
         irm = [i for i in json.loads(r["irmaos"] or "[]") if i not in envios or r["envio"] in envios[i]]
+        if prim.get(r["order_id"]) == r["envio"]:      # 1ª caixa: a Shopee já marcou a chegada 5 dias depois do nosso registro
+            return r["order_id"] in reg
         # 1 dia de folga: em 3 meses, nenhum registro foi feito mais de 24 h antes de o ML dar a chegada
         return any(reg.get(i, 0) >= r["chegou_ts"] - 86400 for i in [r["order_id"], *irm])
     return [r for r in caixas if not registrada(r)]
@@ -303,7 +307,7 @@ def _faltou_na_conta(agora):
     dia, em, li = (lambda t: datetime.fromtimestamp(t, ml._BR).date()), {}, {}
     for r in _q("SELECT chegada_ts,total FROM email_lotes WHERE chegada_ts>=?", (de,)):
         em[dia(r["chegada_ts"])] = em.get(dia(r["chegada_ts"]), 0) + (r["total"] or 0)
-    for r in _q("SELECT MIN(chegou_ts) chegou_ts FROM chegadas WHERE tipo<>'frete_nosso' GROUP BY envio"):      # o e-mail conta pacotes, só do ML
+    for r in _q("SELECT MIN(chegou_ts) chegou_ts FROM chegadas WHERE tipo NOT IN ('frete_nosso','shopee') GROUP BY envio"):      # o e-mail conta pacotes, só do ML
         li[dia(r["chegou_ts"])] = li.get(dia(r["chegou_ts"]), 0) + 1
     # hoje fica de fora: a leitura pode ainda não ter passado depois do e-mail
     return [{"dia": d.strftime("%d/%m/%Y"), "email": n, "lista": li.get(d, 0)}

@@ -1303,7 +1303,7 @@ async function carregarChegadas(){
         <div class="top"><div class="prod">${d.produto}</div></div>
         <div class="meta"><span class="tag">${d.canal==="Shopee"?"🟠 Shopee":"🏷️ Frete nosso"}</span>${semVenda(d)?`<span class="tag t-label">Falta o nº da venda</span>`:""}</div>
         <div class="who"><span>👤 ${d.quem}</span><span>${d.passo}</span></div>
-        ${d.canal==="Shopee"?`<div style="font-size:11.5px;color:var(--muted);margin-top:4px">A Shopee não avisa quando chega. Chegou? Toque para registrar.</div>`:""}</div>`).join("")+`</details>`:"";
+        ${d.canal==="Shopee"?`<div style="font-size:11.5px;color:var(--muted);margin-top:4px">Chegou antes de o app avisar? Toque para registrar.</div>`:""}</div>`).join("")+`</details>`:"";
   if(!CHEGADAS.length){ el.innerHTML=aviso+parada+caminho; return; }
   el.innerHTML=aviso+parada+`<div style="padding:10px 12px 2px;font-size:11.5px;font-weight:800;color:var(--danger-fg)">CHEGOU, FALTA REGISTRAR · ${CHEGADAS.length}</div>`+
     CHEGADAS.map((d,i)=>`<div class="dcard st-red" onclick="abrirChegada(${i})">

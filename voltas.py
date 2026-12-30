@@ -5,18 +5,18 @@ Alimenta a mesma lista de chegadas.py: um lugar só para toda caixa. Só leitura
 
 - Frete nosso: etiqueta do Melhor Envio com destino na Napel. Entregou = entra em "chegou, falta
   registrar". A etiqueta não diz de qual venda é: alguém informa uma vez, na tela.
-- Shopee: vem do módulo Shopee do Clavis. A Shopee NÃO avisa a chegada, então a caixa fica em
-  "a caminho de volta" até alguém registrar.
+- Shopee: o robô lê o rastreio da volta de hora em hora e o Clavis entrega aqui (/shopee/voltas).
+  Chegou na Napel = entra em "chegou, falta registrar", igual às outras.
 - Cada fonte liga sozinha: MELHOR_ENVIO_TOKEN e DEVOL_VOLTAS_SHOPEE=1.
 """
 import os, json, re, time
-from datetime import datetime
+from datetime import datetime, timedelta
 import requests
 import ml, canais
 
 CEP_NAPEL = "87070000"
 FORA = {"pending", "canceled", "cancelled", "expired"}      # etiqueta que não vira caixa
-SHOPEE_DIAS = 60             # depois disto sem registro, sai da tela
+SHOPEE_LIDO_H = 2            # o robô lê de hora em hora, das 7h às 18h
 VENDA = re.compile(r"^(2000\d{10,}|SHP-\d{6}[0-9A-Z]{8}|LOJA-\d{3,7})$")
 
 with ml._lock:
@@ -93,43 +93,54 @@ def frete_nosso(q, x, chegou):
         x("INSERT OR REPLACE INTO voltando VALUES(?,?,?,?,?,?,?)", l)
 
 
-def _pedidos_shopee():
-    r = canais.clavis_get("/shopee/pedidos?f=todos")
+def _voltas_shopee():
+    r = canais.clavis_get("/shopee/voltas")
     if r.status_code != 200:
         raise Erro(f"Clavis respondeu {r.status_code}")
-    d = r.json()
-    if d.get("f") != "todos":
-        raise Erro("Clavis devolveu outro filtro")
-    return d["pedidos"]
+    return r.json()
+
+
+def _lido_minimo(agora):
+    """Leitura mais velha que ainda vale. O robô para às 18h e volta às 7h: de noite vale a última do dia."""
+    if agora.hour < 9:
+        agora = (agora - timedelta(days=1)).replace(hour=18, minute=0)
+    elif agora.hour >= 18:
+        agora = agora.replace(hour=18, minute=0)
+    return agora.timestamp() - SHOPEE_LIDO_H * 3600
 
 
 def shopee(q, x, chegou):
-    """Devolução aberta, ou pedido que já tinha sido postado e foi cancelado (o cliente não recebeu)."""
-    for p in _pedidos_shopee():
-        postado = next((e.get("quando") for e in p["et"] if e["rotulo"].lower().startswith("postad")), None)
-        if p["status"] == "TO_RETURN":
-            passo = "devolução aberta na Shopee"
-        elif p["status"] == "CANCELLED" and postado:
-            passo = "o cliente não recebeu, está voltando"
+    """Devolução, ou pacote que o cliente não recebeu. Chegou na Napel = entra em "chegou, falta registrar"."""
+    d = _voltas_shopee()
+    lido = _ts(d["lido_em"]) if d["lido_em"] else 0
+    a_caminho = []
+    for p in d["voltas"]:
+        oid = "SHP-" + p["n"]
+        if p["chegou"]:
+            chegou(oid, "shp:" + p["id"], None, "shopee", _ts(p["chegou"]))
         else:
-            continue
-        # guarda a 1ª vez que viu: depois de encerrada, a Shopee não diz mais que era devolução
-        x("INSERT OR IGNORE INTO voltando VALUES(?,?,?,?,?,?,?)",
-          ("shp:" + p["n"], "SHP-" + p["n"], "Shopee", (p["itens"] or [{}])[0].get("nome") or "Pedido " + p["n"],
-           p.get("nome") or "—", passo, _ts(p.get("ultimo") or p["criado"])))
-        x("UPDATE voltando SET passo=? WHERE chave=?", (passo, "shp:" + p["n"]))
+            a_caminho.append(("shp:" + p["id"], oid, "Shopee", p["produto"] or "Pedido " + p["n"], p["nome"] or "—", p["passo"], _ts(p["desde"])))
+    x("DELETE FROM voltando WHERE canal='Shopee'")
+    for l in a_caminho:
+        x("INSERT OR REPLACE INTO voltando VALUES(?,?,?,?,?,?,?)", l)
+    # o que deu para ler já entrou na tela; a hora da leitura só anda se veio tudo e o robô está vivo
+    ruins = [p["n"] for p in d["voltas"] if not p["lida"]]
+    if ruins:
+        raise Erro(f"rastreio não lido: {ruins[:5]}")
+    if lido < _lido_minimo(ml._now()):
+        raise Erro(f"o robô da Shopee não lê as devoluções desde {d['lido_em']}")
 
 
 def a_caminho(q, registradas, chegadas):
     """O que está voltando e ninguém registrou. `chegadas` = vendas que já estão na lista de cima."""
     linhas = q("SELECT * FROM voltando ORDER BY desde_ts")
+    outra = {r["order_id"] for r in q("SELECT order_id FROM chegadas WHERE tipo='shopee'")}      # 2ª devolução do mesmo pedido: outra caixa
     no_frete = {r["order_id"] for r in linhas if r["canal"] == "frete nosso"} | chegadas
-    velho = time.time() - SHOPEE_DIAS * 86400
     return [{**{k: r[k] for k in ("order_id", "canal", "produto", "quem", "passo")},
              "protocolo": r["chave"][3:] if r["canal"] == "frete nosso" else None,
              "desde": datetime.fromtimestamp(r["desde_ts"], ml._BR).strftime("%d/%m/%Y")}
-            for r in linhas if registradas.get(r["order_id"], 0) < r["desde_ts"] - 86400
-            and (r["canal"] != "Shopee" or (r["order_id"] not in no_frete and r["desde_ts"] > velho))]
+            for r in linhas if (r["canal"] == "Shopee" and r["order_id"] in outra)
+            or (registradas.get(r["order_id"], 0) < r["desde_ts"] - 86400 and (r["canal"] != "Shopee" or r["order_id"] not in no_frete))]
 
 
 def vincular(q, x, protocolo, venda, nome):
