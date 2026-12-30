@@ -18,6 +18,8 @@ import ml
 
 INI = os.environ.get("DEVOL_CHEGADAS_INICIO", "2026-12-01")      # chegada anterior não entra
 POLL_SEG = int(os.environ.get("DEVOL_CHEGADAS_POLL_SEG", "900"))
+EXPEDIENTE = (((8, 0), (12, 0)), ((13, 30), (18, 0)))
+COBRAR_H = 4                 # meio expediente sem registro = cobra (Renato, 30/12/2026)
 PARADA_H = 3                 # horas sem leitura completa = leitura parada
 VOLTAS_DIAS = 100            # vendas canceladas/não entregues mais novas que isto são vigiadas
 TEMPLATE = "#0475"           # nº no catálogo do gateway: dá para desligar o aviso por lá
@@ -272,13 +274,16 @@ def _feriados():
     return set(g["dias"])
 
 
-def _dias_uteis(ts, fer, agora):
-    """Dias de trabalho (seg a sáb, sem feriado) depois do dia da chegada, contando hoje."""
-    d, fim, n = datetime.fromtimestamp(ts, ml._BR).date(), agora.date(), 0
-    while d < fim:
+def _horas_uteis(ts, fer, agora):
+    """Horas de expediente (seg a sex, sem feriado) que a caixa já esperou."""
+    ini, d, s = datetime.fromtimestamp(ts, ml._BR), datetime.fromtimestamp(ts, ml._BR).date(), 0
+    while d <= agora.date():
+        if d.weekday() < 5 and str(d) not in fer:
+            for (h1, m1), (h2, m2) in EXPEDIENTE:
+                dia = lambda h, m: datetime(d.year, d.month, d.day, h, m, tzinfo=ml._BR)
+                s += max(0, (min(agora, dia(h2, m2)) - max(ini, dia(h1, m1))).total_seconds())
         d += timedelta(days=1)
-        n += d.weekday() < 6 and str(d) not in fer
-    return n
+    return s / 3600
 
 
 def _faltou_na_conta(agora):
@@ -304,8 +309,8 @@ def situacao(agora=None):
             "order_id": r["order_id"], "claim_id": r["claim_id"], "produto": "Venda " + r["order_id"],
             "valor": 0.0, "comprador": "—", "qtd": "1", "tipo": r["tipo"], "vol_total": 1,
             "fase": "delivered", "destino": "seller_address"}
-        n = _dias_uteis(r["chegou_ts"], fer, agora)
-        it.update(conf_status="nao_iniciada", dias_uteis=n, cobrar=n >= 2,
+        h = _horas_uteis(r["chegou_ts"], fer, agora)
+        it.update(conf_status="nao_iniciada", horas_uteis=int(h), cobrar=h >= COBRAR_H,
                   chegou_txt=datetime.fromtimestamp(r["chegou_ts"], ml._BR).strftime("%d/%m/%Y %H:%M"))
         itens.append(it)
     lido = float(ml._kv_get("cheg_lido_ts") or 0)
@@ -323,8 +328,8 @@ def textos(s):
     cob = [i for i in s["itens"] if i["cobrar"]]
     if cob:
         n = len(cob)
-        lin = [f"{k}. {i['produto'][:60]}\n   venda {i['order_id']}, chegou {i['chegou_txt'][:10]}, "
-               f"{i['dias_uteis']} dias úteis parada" for k, i in enumerate(cob, 1)]
+        lin = [f"{k}. {i['produto'][:60]}\n   venda {i['order_id']}, chegou {i['chegou_txt']}, "
+               f"{i['horas_uteis']} horas de trabalho parada" for k, i in enumerate(cob, 1)]
         out["caixas"] = (f"📦 {n} caixa{'s chegaram' if n > 1 else ' chegou'} e ninguém registrou. Preciso de você para cobrar.\n\n"
                          + "\n".join(lin) + "\n\n" + LINK)
     if s["conta_nao_bate"]:
@@ -341,7 +346,8 @@ def textos(s):
 
 
 def cobrar(agora=None):
-    """No máximo 1 aviso de cada tipo por dia, seg a sex das 8h30 às 17h30, fora de feriado."""
+    """Seg a sex das 8h30 às 17h30, fora de feriado. Caixa parada: no máximo 1 aviso de manhã e 1 à
+    tarde. Os outros tipos: 1 por dia."""
     agora = agora or ml._now()
     if (not ligado() or os.environ.get("DEVOL_CHEGADAS_AVISO", "0") != "1" or agora.weekday() > 4
             or not (8, 30) <= (agora.hour, agora.minute) <= (17, 30) or str(agora.date()) in _feriados()):
@@ -349,6 +355,8 @@ def cobrar(agora=None):
     foi = []
     for tipo, txt in textos(situacao(agora)).items():
         k, hoje = "cheg_aviso_" + tipo, str(agora.date())
+        if tipo == "caixas":
+            hoje += " manhã" if agora.hour < 13 else " tarde"
         ult = json.loads(ml._kv_get(k) or '{"dia":"","ok":false,"n":0}')
         if ult["dia"] != hoje:
             ult = {"dia": hoje, "ok": False, "n": 0}

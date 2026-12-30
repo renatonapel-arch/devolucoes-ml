@@ -154,17 +154,21 @@ class Chegadas(unittest.TestCase):
     def test_antes_do_inicio_nao_entra(self):
         self.ml.devolucao("1", "A", em="30/11/2026 10:00"); c.varrer(); self.assertEqual(self.ids(), [])
 
-    def test_dias_uteis(self):
-        n = lambda a, b: c._dias_uteis(T(a).timestamp(), c._feriados(), T(b))
-        self.assertEqual(n("28/12/2026 11:15", "30/12/2026 09:00"), 2)
-        self.assertEqual(n("29/12/2026 10:47", "30/12/2026 09:00"), 1)
-        self.assertEqual(n("24/12/2026 10:00", "28/12/2026 09:00"), 2)     # pula Natal e domingo, conta sábado
+    def test_horas_uteis(self):
+        n = lambda a, b: c._horas_uteis(T(a).timestamp(), c._feriados(), T(b))
+        self.assertEqual(n("29/12/2026 08:00", "29/12/2026 13:30"), 4)       # almoço não conta
+        self.assertEqual(n("29/12/2026 14:00", "30/12/2026 08:00"), 4)       # noite não conta
+        self.assertEqual(n("24/12/2026 16:00", "28/12/2026 09:00"), 3)       # pula Natal e fim de semana
+        self.assertEqual(n("30/12/2026 10:00", "30/12/2026 09:00"), 0)
 
-    def test_aviso_uma_vez_por_dia_e_so_atrasada(self):
-        self.ml.devolucao("1", "A"); self.ml.devolucao("2", "B", em="29/12/2026 10:47"); c.varrer()
-        self.assertEqual(c.cobrar(QUARTA), [("caixas", True)]); self.assertEqual(c.cobrar(QUARTA), [])
-        self.assertIn("venda A", self.zap[0]); self.assertNotIn("venda B", self.zap[0])
-        c.cobrar(T("31/12/2026 09:00")); self.assertIn("venda B", self.zap[1])
+    def test_cobra_com_meio_expediente(self):
+        self.ml.devolucao("1", "A", em="29/12/2026 08:42"); self.ml.devolucao("2", "B", em="29/12/2026 14:14"); c.varrer()
+        self.assertEqual(c.cobrar(T("29/12/2026 11:50")), []); self.assertEqual(c.cobrar(T("29/12/2026 14:05")), [])
+        c.cobrar(T("29/12/2026 14:15")); self.assertIn("venda A", self.zap[0]); self.assertNotIn("venda B", self.zap[0])
+        self.assertEqual(c.cobrar(T("29/12/2026 17:00")), [])                 # 1 por período
+        c.cobrar(T("30/12/2026 08:30")); self.assertIn("venda B", self.zap[1])
+        self.assertEqual(c.cobrar(T("30/12/2026 11:00")), [])
+        self.assertEqual(c.cobrar(T("30/12/2026 14:00")), [("caixas", True)])
 
     def test_aviso_so_em_horario(self):
         self.ml.devolucao("1", "A"); c.varrer()
@@ -192,7 +196,7 @@ class Chegadas(unittest.TestCase):
         self.assertIn("parou de ler", self.zap[0])
 
     def test_gateway_nao_silencia_o_texto(self):
-        s = {"itens": [{"cobrar": True, "produto": "x", "order_id": "1", "chegou_txt": "28/12/2026 10:00", "dias_uteis": 2}],
+        s = {"itens": [{"cobrar": True, "produto": "x", "order_id": "1", "chegou_txt": "28/12/2026 10:00", "horas_uteis": 9}],
              "nao_lidas": ["1"], "conta_nao_bate": [{"dia": "d", "email": 2, "lista": 1}], "leitura_parada": True, "lido_em": None}
         with mock.patch.object(c, "_inicio", 0):
             tx = c.textos(s)
