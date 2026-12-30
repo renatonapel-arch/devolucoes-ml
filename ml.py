@@ -1233,7 +1233,7 @@ WATCH_RECON_TIMEOUT_H = float(os.environ.get("DEVOL_WATCH_RECON_TIMEOUT_H", "3")
 WATCH_WHATSAPP_MAX_TENTATIVAS = int(os.environ.get("DEVOL_WATCH_WHATSAPP_MAX_TENTATIVAS", "3"))
 
 
-def _whatsapp(msg):
+def _whatsapp(msg, **extra):
     fenv = _read_env_file()
     def pick(k):
         return os.environ.get(k) or fenv.get(k)
@@ -1245,7 +1245,7 @@ def _whatsapp(msg):
     try:
         r = requests.post(url + "/message/sendText/" + inst,
                           headers={"apikey": token, "Content-Type": "application/json"},
-                          json={"number": numero, "text": msg}, timeout=20)
+                          json={"number": numero, "text": msg, **extra}, timeout=20)
         dbg(f"WHATSAPP status={r.status_code}")
         return r.status_code in (200, 201)
     except Exception as e:
@@ -1463,6 +1463,14 @@ def _watch_email_scan():
             with _lock:
                 _db.execute("UPDATE email_lotes SET tentativas_notif=? WHERE msg_id=?", (tent, lote["msg_id"]))
                 _db.commit()
+
+    # com a lista "chegou, falta registrar" ligada, quem confere é ela (chegadas.py): contar bipes
+    # dava alarme falso, porque a equipe registra direto na conferência, sem passar pela Entrada
+    if os.environ.get("DEVOL_CHEGADAS", "0") == "1":
+        with _lock:
+            _db.execute("UPDATE email_lotes SET finalizado_ts=? WHERE notificado_ts IS NOT NULL AND finalizado_ts IS NULL", (agora,))
+            _db.commit()
+        return
 
     # reconcilia lotes notificados: compara total do e-mail com quantas bipagens vieram depois
     with _lock:
