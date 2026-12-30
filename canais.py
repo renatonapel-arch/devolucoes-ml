@@ -68,6 +68,20 @@ def _tiny(ep, **p):
 _clavis_tok = {"t": None}
 
 
+def clavis_get(caminho, timeout=20):
+    """GET no Clavis com a conta do app. Chave vencida: entra de novo uma vez."""
+    base = (os.environ.get("CLAVIS_API_URL") or "https://clavis.napel.com.br/api/v1").rstrip("/")
+    for tentativa in range(2):
+        if not _clavis_tok["t"]:
+            _clavis_tok["t"] = requests.post(base + "/auth/login", timeout=timeout, json={
+                "email": os.environ.get("DEVOL_CLAVIS_EMAIL"), "password": os.environ.get("DEVOL_CLAVIS_SENHA")}).json().get("access_token")
+        r = requests.get(base + caminho, headers={"Authorization": "Bearer " + (_clavis_tok["t"] or "")}, timeout=timeout)
+        if r.status_code != 401:
+            break
+        _clavis_tok["t"] = None
+    return r
+
+
 def _kit(id_produto):
     """Composição do kit pelo Catálogo Mestre. None = não é kit. {'erro':...} = não deu pra conferir."""
     base = (os.environ.get("CLAVIS_API_URL") or "https://clavis.napel.com.br/api/v1").rstrip("/")
